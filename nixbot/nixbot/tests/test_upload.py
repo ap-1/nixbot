@@ -131,6 +131,31 @@ async def test_pending_paths_survive_restart(
     assert await pool.fetchval("SELECT count(*) FROM upload_queue") == 0
 
 
+async def test_batch_worker_survives_database_error(
+    pool: asyncpg.Pool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # postgres restarting under the worker (disk full, crash recovery)
+    real = q.pending_upload_paths
+    calls = 0
+
+    async def flaky(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            msg = "connection was closed in the middle of operation"
+            raise ConnectionError(msg)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(q, "pending_upload_paths", flaky)
+    up = Uploader.create(recorder(tmp_path), pool, resolve=identity, retry_delay=0.01)
+    async with running(up, pool):
+        result = await asyncio.wait_for(up.upload(["/nix/store/a"]), 10)
+    assert result.success
+    assert calls >= 2
+    assert await pool.fetchval("SELECT count(*) FROM upload_queue") == 0
+
+
+
 def streamer(tmp_path: Path, body: str, name: str = "up") -> UploaderConfig:
     """Fake `niks3 push --stdin`: `body` runs per input line with `p`
     bound and may call ok(p)/err(p, msg)."""

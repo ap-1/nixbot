@@ -219,38 +219,44 @@ class BatchUploader(Uploader):
 
     async def run(self) -> None:
         while True:
-            self._wake.clear()
-            if buffered := self._take_buffer():
-                await q.enqueue_upload_paths(
-                    self.pool, uploader=self.name, paths=buffered
-                )
-            rows = await q.pending_upload_paths(
-                self.pool, uploader=self.name, limit=BATCH_LIMIT
-            )
-            if not rows:
-                await self._wake.wait()
-                continue
-            ids = [r.id_ for r in rows]
             try:
-                result = await self._push({r.path for r in rows})
+                await self._iterate()
             except asyncio.CancelledError:
                 raise
-            except Exception as e:
+            except Exception:
+                # a dead worker strands every upload() waiter forever
                 logger.exception("uploader crashed", extra={"uploader": self.name})
-                result = UploadResult(success=False, output=f"internal error: {e}")
-            if result.success:
-                await q.delete_upload_paths(self.pool, ids=ids)
-            else:
-                logger.warning(
-                    "upload failed",
-                    extra={"uploader": self.name, "output": result.output[-2000:]},
-                )
-                await q.retry_upload_paths(
-                    self.pool, ids=ids, max_attempts=MAX_ATTEMPTS
-                )
-            self._settle(max(ids), result)
-            if not result.success:
                 await asyncio.sleep(self.retry_delay)
+
+    async def _iterate(self) -> None:
+        self._wake.clear()
+        if buffered := self._take_buffer():
+            await q.enqueue_upload_paths(self.pool, uploader=self.name, paths=buffered)
+        rows = await q.pending_upload_paths(
+            self.pool, uploader=self.name, limit=BATCH_LIMIT
+        )
+        if not rows:
+            await self._wake.wait()
+            return
+        ids = [r.id_ for r in rows]
+        try:
+            result = await self._push({r.path for r in rows})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.exception("uploader crashed", extra={"uploader": self.name})
+            result = UploadResult(success=False, output=f"internal error: {e}")
+        if result.success:
+            await q.delete_upload_paths(self.pool, ids=ids)
+        else:
+            logger.warning(
+                "upload failed",
+                extra={"uploader": self.name, "output": result.output[-2000:]},
+            )
+            await q.retry_upload_paths(self.pool, ids=ids, max_attempts=MAX_ATTEMPTS)
+        self._settle(max(ids), result)
+        if not result.success:
+            await asyncio.sleep(self.retry_delay)
 
     async def _push(self, raw: set[str]) -> UploadResult:
         paths = sorted(await self.resolve(raw))
