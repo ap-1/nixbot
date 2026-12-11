@@ -2473,8 +2473,13 @@ async def test_push_reusing_pr_build_runs_on_reuse_steps(
 
 
 async def test_push_linking_running_pr_build_post_processes(
-    make_env: EnvFactory, upstream: Path, tmp_path: Path
+    pool: asyncpg.Pool,
+    make_env: EnvFactory,
+    upstream: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    ran = patch_effects(monkeypatch).ran
     pr_sha = add_commit(upstream, "link-steps")
     executor = FakeExecutor(gate=asyncio.Event())
     orchestrator, _, project = await make_env(
@@ -2519,6 +2524,9 @@ async def test_push_linking_running_pr_build_post_processes(
     ]
     assert gcroots == [("a", "/nix/store/a-out")]
     assert outputs == [("main", "a", "/nix/store/a-out")]
+
+    await drain_effect_items(orchestrator, project, pool)
+    assert ran == ["deploy"]
 
 
 async def test_skipped_local_attribute_runs_on_reuse_steps(
