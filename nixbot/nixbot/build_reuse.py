@@ -41,7 +41,11 @@ logger = logging.getLogger(__name__)
 
 
 async def attach_linked_event(
-    o: Orchestrator, event: ChangeEvent, build: BuildRecord, worktree_path: Path
+    o: Orchestrator,
+    event: ChangeEvent,
+    build: BuildRecord,
+    worktree_path: Path,
+    credentials: FetchCredentials | None,
 ) -> None:
     """In-flight (or recovering) build shared with another context:
     attach for the final status fan-out."""
@@ -60,6 +64,14 @@ async def attach_linked_event(
         if current.status == BuildStatus.SUCCEEDED:
             await _post_process_existing(o, event, current)
         await run_reused_build_steps(o, event, current, worktree_path)
+        await run_linked_effects(
+            o,
+            [event],
+            current,
+            current.status,
+            worktree_path=worktree_path,
+            credentials=credentials,
+        )
 
 
 async def replay_terminal_status(
@@ -106,10 +118,11 @@ async def finish_linked(
     *,
     worktree_path: Path,
     eval_success: bool | None = None,
-) -> None:
+) -> list[ChangeEvent]:
     """Final status fan-out for second contexts attached to this
     build. eval_success is None when no eval result exists."""
-    for linked in o.linked_events.pop(build.id_, []):
+    linked_events = o.linked_events.pop(build.id_, [])
+    for linked in linked_events:
         if eval_success is not None:
             await o.reporter.eval_finished(
                 linked, build, EvalReport(success=eval_success)
@@ -124,6 +137,27 @@ async def finish_linked(
         if result.status == BuildStatus.SUCCEEDED:
             await _post_process_existing(o, linked, build)
         await run_reused_build_steps(o, linked, build, worktree_path)
+
+    return linked_events
+
+
+async def run_linked_effects(  # noqa: PLR0913
+    o: Orchestrator,
+    linked_events: list[ChangeEvent],
+    build: BuildRecord,
+    status: str,
+    *,
+    worktree_path: Path,
+    credentials: FetchCredentials | None,
+) -> None:
+    """onPush effects for branch pushes linked to the build. Runs after
+    the build's own effects."""
+    if status != BuildStatus.SUCCEEDED:
+        return
+
+    for event in linked_events:
+        if event.pr_number is None and event.tag is None:
+            await o.maybe_run_effects(event, build, worktree_path, credentials)
 
 
 async def deliver_branch_push(
