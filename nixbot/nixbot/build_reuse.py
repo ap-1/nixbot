@@ -320,9 +320,10 @@ async def run_reuse_steps(
     steps = [step for step in o.config.post_build_steps if step.on_reuse]
     if not steps:
         return
+    store = o.config.upload_store_for(event.repo.name)
     for attribute in attributes:
         paths = [p for p in attribute.outputs.values() if p]
-        uploads = await asyncio.gather(*(u.upload(paths) for u in o.uploaders))
+        uploads = await asyncio.gather(*(u.upload(paths, store) for u in o.uploaders))
         for uploader, upload in zip(o.uploaders, uploads, strict=True):
             if not upload.success:
                 logger.warning(

@@ -2437,7 +2437,7 @@ class RecordingUploader:
     record: Path
     name: str = "recording"
 
-    async def upload(self, paths: list[str]) -> UploadResult:
+    async def upload(self, paths: list[str], _store: str = "") -> UploadResult:
         with self.record.open("a") as f:
             f.write(" ".join(["upload", *paths]) + "\n")
         return UploadResult(success=True, output="")
